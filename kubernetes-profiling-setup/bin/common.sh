@@ -24,6 +24,33 @@ require_command() {
     fi
 }
 
+require_cross_node_context() {
+    if [[ "${WAYANG_CROSS_NODE:-0}" == 1 && "$(kubectl config current-context)" != "${PROFILE}" ]]; then
+        printf '%s\n' "Select the ${PROFILE} context before running the cross-node test." >&2
+        return 1
+    fi
+}
+
+spread_engine_pods() {
+    [[ "${WAYANG_CROSS_NODE:-0}" == 1 ]] || return 0
+    local engine="$1"
+    local role
+    for role in coordinator worker; do
+        kubectl --context "${PROFILE}" patch "deployment/${engine}-${role}" \
+            --namespace "${NAMESPACE}" --type merge --patch "{
+              \"spec\": {
+                \"strategy\": {\"type\": \"Recreate\", \"rollingUpdate\": null},
+                \"template\": {\"spec\": {\"affinity\": {\"podAntiAffinity\": {
+                  \"requiredDuringSchedulingIgnoredDuringExecution\": [{
+                    \"labelSelector\": {\"matchLabels\": {\"app\": \"${engine}\"}},
+                    \"topologyKey\": \"kubernetes.io/hostname\"
+                  }]
+                }}}}
+              }
+            }"
+    done
+}
+
 find_minikube() {
     if command -v minikube >/dev/null 2>&1; then
         command -v minikube

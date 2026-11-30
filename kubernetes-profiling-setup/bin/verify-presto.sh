@@ -8,6 +8,7 @@
 source "$(dirname "$0")/common.sh"
 
 require_command kubectl
+require_cross_node_context
 require_command rg
 
 deadline=$((SECONDS + ${WAYANG_K8S_TIMEOUT_SECONDS:-900}))
@@ -48,6 +49,10 @@ kubectl get pod "${pod_name}" --namespace "${NAMESPACE}" --output json > "${arti
 if ! rg -q '^WAYANG_K8S_PRESTO_RESULT .*status=PASS$' "${artifact_dir}/job.log"; then
     printf '%s\n' "Presto validation did not emit a passing result." >&2
     exit 1
+fi
+if [[ "${WAYANG_CROSS_NODE:-0}" == 1 ]]; then
+    python3 "${SETUP_DIR}/bin/verify-cross-node.py" presto "${artifact_dir}/cluster-pods.json" \
+        "${WAYANG_PRESTO_WORKERS:-2}" | tee "${artifact_dir}/cross-node.json"
 fi
 ln -sfn "presto-${run_id}" "${SETUP_DIR}/artifacts/latest-presto"
 printf '%s\n' "Wayang Presto Kubernetes validation passed."

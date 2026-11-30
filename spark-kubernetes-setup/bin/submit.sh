@@ -18,13 +18,32 @@
 source "$(dirname "$0")/common.sh"
 
 require_command kubectl
+if [[ "${WAYANG_CROSS_NODE:-0}" == 1 ]]; then
+    require_command python3
+    [[ "$(kubectl config current-context)" == "${PROFILE}" ]] || {
+        printf '%s\n' "Select the ${PROFILE} context before submitting." >&2
+        exit 1
+    }
+fi
 
 kubectl delete job spark-join-submit --namespace "${NAMESPACE}" --ignore-not-found
 kubectl delete pod \
     --namespace "${NAMESPACE}" \
     --selector 'spark-app-name=spark-join-smoke' \
     --ignore-not-found
-kubectl apply -f "${SETUP_DIR}/kubernetes/submitter-job.yaml"
+manifest="${SETUP_DIR}/kubernetes/submitter-job.yaml"
+if [[ "${WAYANG_CROSS_NODE:-0}" == 1 ]]; then
+    kubectl --context "${PROFILE}" create configmap spark-cross-node-template \
+        --namespace "${NAMESPACE}" \
+        --from-file=executor.yaml="${SETUP_DIR}/kubernetes/cross-node-executor.yaml" \
+        --dry-run=client -o yaml | kubectl --context "${PROFILE}" apply -f -
+    kubectl --context "${PROFILE}" patch --local -f "${manifest}" --type=json -o yaml --patch '[
+      {"op":"add","path":"/spec/template/spec/volumes","value":[{"name":"executor-template","configMap":{"name":"spark-cross-node-template"}}]},
+      {"op":"add","path":"/spec/template/spec/containers/0/volumeMounts","value":[{"name":"executor-template","mountPath":"/etc/spark-cross-node","readOnly":true}]}
+    ]' -o json | python3 "${SETUP_DIR}/bin/cross-node-submit.py" | kubectl --context "${PROFILE}" apply -f -
+else
+    kubectl apply -f "${manifest}"
+fi
 
 printf '%s\n' "Submitted Spark Join smoke test."
 printf '%s\n' "Watch it with: kubectl get pods -n ${NAMESPACE} -w"

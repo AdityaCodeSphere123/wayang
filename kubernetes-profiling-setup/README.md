@@ -209,3 +209,55 @@ metrics still need to be agreed by the project team. The full Trino operator
 and cost-pilot tests use Iceberg and Parquet; an Iceberg catalog and object
 store should be added only if that becomes the selected experiment storage
 model.
+
+## Cross-node smoke tests
+
+Use a separate minikube profile so the single-node environment and its
+volumes stay available. The examples use three nodes on one Docker host.
+Each Presto or Trino worker and its coordinator need a separate schedulable
+node. The Spark test needs two schedulable nodes for its two executors.
+
+```bash
+minikube start -p wayang-cross-node --driver=docker --nodes=3 \
+  --cpus=2 --memory=3072 --addons=storage-provisioner-rancher
+kubectl --context wayang-cross-node wait --for=condition=Ready nodes --all --timeout=120s
+kubectl --context wayang-cross-node get nodes -o wide
+```
+
+For Spark's event-log claim, make `local-path` the default StorageClass
+in this profile before creating the claim. It binds the volume on the
+node where it is first used. The driver and event-log reader share that
+volume.
+
+```bash
+kubectl --context wayang-cross-node patch storageclass standard --type=merge \
+  -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"false"}}}'
+kubectl --context wayang-cross-node patch storageclass local-path --type=merge \
+  -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
+```
+
+Run one engine at a time from the repository root:
+
+```bash
+export WAYANG_MINIKUBE_PROFILE=wayang-cross-node
+export WAYANG_CROSS_NODE=1
+kubectl config use-context "$WAYANG_MINIKUBE_PROFILE"
+
+./spark-kubernetes-setup/bin/run-all.sh
+# or
+./kubernetes-profiling-setup/bin/run-presto.sh
+# or
+./kubernetes-profiling-setup/bin/run-trino.sh
+```
+
+The verification step writes `cross-node.json` beside the existing run
+artifacts. Spark records both executor placements and the stages with
+positive remote shuffle reads. Presto and Trino record coordinator and
+worker placement after the Wayang query succeeds, which exercises
+coordinator-to-worker communication across nodes. The SQL smoke tests
+do not measure worker-to-worker exchange traffic. DuckDB is embedded
+and has no inter-node execution in this setup.
+
+Use the existing scale-down commands before switching SQL engines if
+the profile runs short on resources. For physical network measurements,
+use Kubernetes nodes on separate machines.

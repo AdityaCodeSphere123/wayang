@@ -19,6 +19,10 @@ source "$(dirname "$0")/common.sh"
 
 require_command kubectl
 require_command python3
+if [[ "${WAYANG_CROSS_NODE:-0}" == 1 && "$(kubectl config current-context)" != "${PROFILE}" ]]; then
+    printf '%s\n' "Select the ${PROFILE} context before verifying." >&2
+    exit 1
+fi
 
 deadline=$((SECONDS + ${WAYANG_K8S_TIMEOUT_SECONDS:-600}))
 driver_pod=""
@@ -90,6 +94,14 @@ kubectl cp \
     --submitter-job spark-join-submit \
     --workload spark-join-smoke \
     --minikube-profile "${PROFILE}"
+if [[ "${WAYANG_CROSS_NODE:-0}" == 1 ]]; then
+    kubectl --context "${PROFILE}" get pods --namespace "${NAMESPACE}" \
+        --selector "spark-role=executor,spark-app-selector=${app_id}" -o json \
+        > "${artifact_dir}/executor-pods.json"
+    python3 "${SETUP_DIR}/../kubernetes-profiling-setup/bin/verify-cross-node.py" \
+        spark "${artifact_dir}/executor-pods.json" "${artifact_dir}/spark-events/${event_log}" \
+        | tee "${artifact_dir}/cross-node.json"
+fi
 ln -sfn "${run_id}" "${SETUP_DIR}/artifacts/latest"
 
 printf '%s\n' "Spark Join smoke test passed."

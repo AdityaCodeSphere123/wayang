@@ -8,8 +8,10 @@
 source "$(dirname "$0")/common.sh"
 
 require_command kubectl
+require_cross_node_context
 
 kubectl apply -f "${SETUP_DIR}/kubernetes/presto-cluster.yaml"
+spread_engine_pods presto
 kubectl set image deployment/presto-coordinator presto="${PRESTO_IMAGE}" --namespace "${NAMESPACE}"
 kubectl set image deployment/presto-worker presto="${PRESTO_IMAGE}" --namespace "${NAMESPACE}"
 kubectl scale deployment/presto-worker \

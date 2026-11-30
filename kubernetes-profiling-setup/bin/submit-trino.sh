@@ -8,8 +8,10 @@
 source "$(dirname "$0")/common.sh"
 
 require_command kubectl
+require_cross_node_context
 
 kubectl apply -f "${SETUP_DIR}/kubernetes/trino-cluster.yaml"
+spread_engine_pods trino
 kubectl set image deployment/trino-coordinator trino="${TRINO_IMAGE}" --namespace "${NAMESPACE}"
 kubectl set image deployment/trino-worker trino="${TRINO_IMAGE}" --namespace "${NAMESPACE}"
 kubectl scale deployment/trino-worker \
