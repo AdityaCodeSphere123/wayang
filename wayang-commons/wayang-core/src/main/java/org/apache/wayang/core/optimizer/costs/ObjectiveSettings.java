@@ -21,120 +21,66 @@ package org.apache.wayang.core.optimizer.costs;
 import org.apache.wayang.core.api.Configuration;
 
 /**
- * All multi-objective knobs in one place, read from {@code wayang.core.optimizer.objectives.*}.
- * The pruning strategy, the cost model and the plan enumeration read the same keys through this class.
+ * Settings of the multi-objective optimizer, read from {@code wayang.core.optimizer.objectives.*}.
  */
 public final class ObjectiveSettings {
 
-    public static final String PREFIX = "wayang.core.optimizer.objectives.";
+    private static final String PREFIX = "wayang.core.optimizer.objectives.";
 
-    /** Target approximation factor {@code α = 1 + ε} for the whole plan. {@code 0} = exact Pareto. */
+    /** Approximation of the final Pareto front: within a factor {@code 1 + ε} of the exact one. {@code 0} = exact. */
     public static final String EPSILON = PREFIX + "epsilon";
 
-    /** {@code global} (default): split ε over all pruning steps; {@code per-step}: apply ε at every prune. */
-    public static final String EPSILON_MODE = PREFIX + "epsilon.mode";
-
-    /** Optional override for the number of pruning steps used by {@code epsilon.mode=global}. */
-    public static final String EPSILON_STEPS = PREFIX + "epsilon.steps";
-
-    /** Upper bound on monetary cost (same unit as {@code wayang.<platform>.costs.*}). */
+    /** Upper bound on the monetary cost of the picked plan. */
     public static final String BUDGET = PREFIX + "budget";
 
-    /** Upper bound on latency in milliseconds. */
+    /** Upper bound on the latency of the picked plan, in milliseconds. */
     public static final String DEADLINE = PREFIX + "deadline";
 
+    /** Weight of latency when picking a plan from the front. */
     public static final String WEIGHT_LATENCY = PREFIX + "weight.latency";
 
+    /** Weight of monetary cost when picking a plan from the front. */
     public static final String WEIGHT_MONETARY = PREFIX + "weight.monetary";
 
-    /** Divide each objective by its best value on the final front before weighting (unit-free weights). */
-    public static final String WEIGHT_NORMALIZE = PREFIX + "weight.normalize";
-
-    /** Drop partial plans that already break the budget or the deadline. */
-    public static final String PRUNE_CONSTRAINTS = PREFIX + "prune.constraints";
-
-    /** {@code single}: one min-cost conversion per boundary; {@code dual}: also the min-latency conversion. */
-    public static final String JUNCTIONS = PREFIX + "junctions";
-
-    /** Optional CSV file the final Pareto front of every optimization round is appended to. */
-    public static final String FRONT_FILE = PREFIX + "front.file";
-
-    /**
-     * How an interval estimate becomes one number, per operator/conversion/start-up, before summing.
-     * {@code squash} (default): Wayang's configured cost squasher ({@code wayang.core.optimizer.cost.squash},
-     * geometric mean by default) - the money axis is then exactly Wayang's scalar cost.
-     * {@code mean}: the expected value (midpoint) of each interval.
-     */
-    public static final String ESTIMATE = PREFIX + "estimate";
-
-    /**
-     * Upper bound on the plans kept per group (0 = unbounded). A group whose front is larger is coarsened until it
-     * fits; the fastest and the cheapest plan are always kept. Bounds the work on long plans.
-     */
-    public static final String MAX_FRONT = PREFIX + "max-front";
-
-    public enum EpsilonMode {GLOBAL, PER_STEP}
-
-    public enum Estimate {SQUASH, MEAN}
-
     private final double epsilon;
-    private final EpsilonMode epsilonMode;
-    private final int epsilonSteps;
-    private final double budget;
-    private final double deadline;
-    private final double latencyWeight;
-    private final double monetaryWeight;
-    private final boolean normalizeWeights;
-    private final boolean pruneConstraints;
-    private final boolean dualJunctions;
-    private final String frontFile;
-    private final Estimate estimate;
-    private final int maxFront;
 
-    private ObjectiveSettings(Configuration configuration) {
-        this.epsilon = VectorCost.finiteEpsilon(configuration.getDoubleProperty(EPSILON, 0d));
-        this.maxFront = (int) Math.max(0L, configuration.getLongProperty(MAX_FRONT, 64L));
-        this.epsilonMode = "per-step".equalsIgnoreCase(configuration.getStringProperty(EPSILON_MODE, "global"))
-                ? EpsilonMode.PER_STEP
-                : EpsilonMode.GLOBAL;
-        this.epsilonSteps = (int) configuration.getLongProperty(EPSILON_STEPS, 0L);
-        this.budget = bound(configuration.getDoubleProperty(BUDGET, Double.POSITIVE_INFINITY));
-        this.deadline = bound(configuration.getDoubleProperty(DEADLINE, Double.POSITIVE_INFINITY));
-        this.latencyWeight = configuration.getDoubleProperty(WEIGHT_LATENCY, 1d);
-        this.monetaryWeight = configuration.getDoubleProperty(WEIGHT_MONETARY, 0d);
-        this.normalizeWeights = configuration.getBooleanProperty(WEIGHT_NORMALIZE, true);
-        this.pruneConstraints = configuration.getBooleanProperty(PRUNE_CONSTRAINTS, true);
-        this.dualJunctions = "dual".equalsIgnoreCase(configuration.getStringProperty(JUNCTIONS, "single"));
-        final String file = configuration.getStringProperty(FRONT_FILE, "");
-        this.frontFile = file == null || file.trim().isEmpty() ? null : file.trim();
-        this.estimate = "mean".equalsIgnoreCase(configuration.getStringProperty(ESTIMATE, "squash"))
-                ? Estimate.MEAN
-                : Estimate.SQUASH;
+    private final double budget;
+
+    private final double deadline;
+
+    private final double latencyWeight;
+
+    private final double monetaryWeight;
+
+    public ObjectiveSettings(double epsilon, double budget, double deadline, double latencyWeight, double monetaryWeight) {
+        this.epsilon = nonNegative(epsilon, 0d);
+        this.budget = nonNegative(budget, Double.POSITIVE_INFINITY);
+        this.deadline = nonNegative(deadline, Double.POSITIVE_INFINITY);
+        this.latencyWeight = nonNegative(latencyWeight, 0d);
+        this.monetaryWeight = nonNegative(monetaryWeight, 0d);
     }
 
     public static ObjectiveSettings of(Configuration configuration) {
-        return new ObjectiveSettings(configuration);
+        return new ObjectiveSettings(
+                configuration.getDoubleProperty(EPSILON, 0d),
+                configuration.getDoubleProperty(BUDGET, Double.POSITIVE_INFINITY),
+                configuration.getDoubleProperty(DEADLINE, Double.POSITIVE_INFINITY),
+                configuration.getDoubleProperty(WEIGHT_LATENCY, 1d),
+                configuration.getDoubleProperty(WEIGHT_MONETARY, 0d)
+        );
     }
 
-    /** NaN, negative or missing bounds mean "no bound". */
-    private static double bound(double value) {
-        return Double.isNaN(value) || value < 0d ? Double.POSITIVE_INFINITY : value;
+    private static double nonNegative(double value, double fallback) {
+        return Double.isNaN(value) || value < 0d ? fallback : value;
     }
 
     /**
-     * The ε to use in one pruning step. With {@link EpsilonMode#GLOBAL}, the overall factor
-     * {@code 1 + ε} is split over {@code steps} prunes so that {@code (1 + ε_step)^steps = 1 + ε}.
-     * Pruning errors multiply along a plan (an α-cover of an α-cover is an α²-cover), so a fixed
-     * per-step ε would give a factor of {@code (1 + ε)^steps} at the end.
-     *
-     * @param steps upper bound on the number of prunes along one plan (ignored if {@code epsilon.steps} is set)
+     * The ε to apply in each of {@code steps} successive prunes so that the final front is still within {@code 1 + ε}:
+     * approximation errors multiply along a plan, so {@code (1 + ε_step)^steps = 1 + ε}.
      */
     public double stepEpsilon(int steps) {
-        if (this.epsilon == 0d || this.epsilonMode == EpsilonMode.PER_STEP) {
-            return this.epsilon;
-        }
-        final int n = Math.max(1, this.epsilonSteps > 0 ? this.epsilonSteps : steps);
-        return VectorCost.finiteEpsilon(Math.expm1(Math.log1p(this.epsilon) / n));
+        if (this.epsilon == 0d || !Double.isFinite(this.epsilon)) return this.epsilon;
+        return Math.expm1(Math.log1p(this.epsilon) / Math.max(1, steps));
     }
 
     public boolean hasConstraints() {
@@ -142,15 +88,11 @@ public final class ObjectiveSettings {
     }
 
     public boolean isFeasible(VectorCost cost) {
-        return cost != null && cost.getMonetary() <= this.budget && cost.getLatency() <= this.deadline;
+        return cost.getMonetary() <= this.budget && cost.getLatency() <= this.deadline;
     }
 
     public double getEpsilon() {
         return this.epsilon;
-    }
-
-    public EpsilonMode getEpsilonMode() {
-        return this.epsilonMode;
     }
 
     public double getBudget() {
@@ -169,27 +111,9 @@ public final class ObjectiveSettings {
         return this.monetaryWeight;
     }
 
-    public boolean isNormalizeWeights() {
-        return this.normalizeWeights;
-    }
-
-    public boolean isPruneConstraints() {
-        return this.pruneConstraints;
-    }
-
-    public boolean isDualJunctions() {
-        return this.dualJunctions;
-    }
-
-    public int getMaxFront() {
-        return this.maxFront;
-    }
-
-    public Estimate getEstimate() {
-        return this.estimate;
-    }
-
-    public String getFrontFile() {
-        return this.frontFile;
+    @Override
+    public String toString() {
+        return String.format("ε=%s, budget=%s, deadline=%s, weights=(%s, %s)",
+                this.epsilon, this.budget, this.deadline, this.latencyWeight, this.monetaryWeight);
     }
 }

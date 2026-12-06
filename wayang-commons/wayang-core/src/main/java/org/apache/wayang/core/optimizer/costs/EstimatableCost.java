@@ -49,8 +49,8 @@ public interface EstimatableCost {
     public ProbabilisticDoubleInterval getParallelEstimate(PlanImplementation plan, boolean isOverheadIncluded);
 
     /**
-     * Two-objective cost {@code (latency, monetary)}. The default maps the scalar estimate onto both axes
-     * so existing {@link EstimatableCost} implementations keep compiling.
+     * Two-objective cost {@code (latency, monetary)}. Cost models without a notion of money (e.g.,
+     * {@link DefaultEstimatableCost}) put their scalar estimate on both axes.
      */
     default VectorCost getVectorEstimate(PlanImplementation plan, boolean isOverheadIncluded) {
         final double scalar = this.getSquashedEstimate(plan, isOverheadIncluded);

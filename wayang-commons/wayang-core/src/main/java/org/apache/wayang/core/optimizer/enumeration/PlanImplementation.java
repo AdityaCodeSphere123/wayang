@@ -682,14 +682,7 @@ public class PlanImplementation {
     }
 
     /**
-     * Two-objective cost of this plan: estimated latency and estimated monetary cost.
-     */
-    public VectorCost getVectorCostEstimate() {
-        return this.getVectorCostEstimate(true);
-    }
-
-    /**
-     * Two-objective cost of this plan: estimated latency and estimated monetary cost.
+     * Two-objective cost {@code (latency, monetary)} of this plan, as estimated by the configured cost model.
      *
      * @param isIncludeOverhead whether to include platform start-up overhead
      */

@@ -28,8 +28,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.util.Collection;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -43,45 +41,24 @@ public class LatentOperatorPruningStrategy implements PlanEnumerationPruningStra
 
     private static final Logger logger = LogManager.getLogger(LatentOperatorPruningStrategy.class);
 
-    /**
-     * With {@code wayang.core.optimizer.objectives.vector=true}, keep a Pareto set per group instead of one plan.
-     * Delegates to {@link ParetoPruningStrategy} so both entry points behave identically.
-     */
-    private ParetoPruningStrategy vectorDelegate;
-
     @Override
     public void configure(Configuration configuration) {
-        if (configuration.getBooleanProperty("wayang.core.optimizer.objectives.vector", false)) {
-            this.vectorDelegate = new ParetoPruningStrategy();
-            this.vectorDelegate.configure(configuration);
-        } else {
-            this.vectorDelegate = null;
-        }
     }
 
     @Override
     public void prune(PlanEnumeration planEnumeration) {
         // Skip if there is nothing to do...
         if (planEnumeration.getPlanImplementations().size() < 2) return;
-        if (this.vectorDelegate != null) {
-            this.vectorDelegate.prune(planEnumeration);
-            return;
-        }
 
         // Group plans.
         final Collection<List<PlanImplementation>> competingPlans =
                 planEnumeration.getPlanImplementations().stream()
-                        .collect(Collectors.groupingBy(
-                                LatentOperatorPruningStrategy::getInterestingProperties,
-                                LinkedHashMap::new,
-                                Collectors.toList()))
+                        .collect(Collectors.groupingBy(LatentOperatorPruningStrategy::getInterestingProperties))
                         .values();
         final List<PlanImplementation> bestPlans = competingPlans.stream()
                 .map(this::selectBestPlanNary)
                 .collect(Collectors.toList());
-        final Collection<PlanImplementation> current = planEnumeration.getPlanImplementations();
-        current.clear();
-        current.addAll(bestPlans);
+        planEnumeration.getPlanImplementations().retainAll(bestPlans);
     }
 
     /**
@@ -90,10 +67,10 @@ public class LatentOperatorPruningStrategy implements PlanEnumerationPruningStra
      * @param implementation whose interesting properties are requested
      * @return the interesting properties of the given {@code implementation}
      */
-    private static Tuple<Set<Platform>, Set<ExecutionOperator>> getInterestingProperties(PlanImplementation implementation) {
+    private static Tuple<Set<Platform>, Collection<ExecutionOperator>> getInterestingProperties(PlanImplementation implementation) {
         return new Tuple<>(
                 implementation.getUtilizedPlatforms(),
-                new HashSet<>(implementation.getInterfaceOperators())
+                implementation.getInterfaceOperators()
         );
     }
 

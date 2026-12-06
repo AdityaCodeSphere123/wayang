@@ -103,7 +103,6 @@ public class Configuration implements Serializable {
         Actions.doSafe(() -> bootstrapPruningProviders(defaultConfiguration));
         Actions.doSafe(() -> bootstrapProperties(defaultConfiguration));
         Actions.doSafe(() -> bootstrapPlugins(defaultConfiguration));
-        Actions.doSafe(() -> bootstrapCostModel(defaultConfiguration));
     }
 
     private static final String BASIC_PLUGIN = "org.apache.wayang.basic.WayangBasics.defaultPlugin()";
@@ -293,10 +292,6 @@ public class Configuration implements Serializable {
                 } else {
                     logger.warn("Cannot set unknown cost comparator \"{}\".", value);
                 }
-                break;
-            case "wayang.core.optimizer.cost.model":
-                applyCostModel(this, value);
-                this.setProperty(key, value);
                 break;
             default:
                 this.setProperty(key, value);
@@ -610,10 +605,9 @@ public class Configuration implements Serializable {
 
     }
 
-    private static void bootstrapCostModel(Configuration configuration) {
-        applyCostModel(configuration, configuration.getStringProperty("wayang.core.optimizer.cost.model", "default"));
-    }
-
+    /**
+     * {@code wayang.core.optimizer.cost.model}: {@code default} (scalar) or {@code vector} ({@code (latency, monetary)}).
+     */
     private static void applyCostModel(Configuration configuration, String model) {
         if (model == null || model.isEmpty() || "default".equalsIgnoreCase(model)) {
             configuration.setCostModel(new DefaultEstimatableCost());
@@ -744,7 +738,7 @@ public class Configuration implements Serializable {
 
     public void setProperty(String key, String value) {
         this.properties.set(key, value);
-        // The cost model is an object, not just a property: switch it as well, as file loading does.
+        // The cost model is an object, not just a property, so switching it has to swap the instance.
         if ("wayang.core.optimizer.cost.model".equals(key)) {
             applyCostModel(this, value);
         }

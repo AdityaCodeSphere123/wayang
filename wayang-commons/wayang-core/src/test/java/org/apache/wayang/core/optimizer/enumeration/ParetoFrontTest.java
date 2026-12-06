@@ -21,94 +21,84 @@ package org.apache.wayang.core.optimizer.enumeration;
 import org.apache.wayang.core.optimizer.costs.VectorCost;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Random;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ParetoFrontTest {
 
-    @Test
-    void exactFrontDropsDominatedPoints() {
-        List<VectorCost> costs = Arrays.asList(
-                new VectorCost(1, 10),
-                new VectorCost(2, 8),
-                new VectorCost(3, 9),
-                new VectorCost(4, 1)
-        );
-        List<VectorCost> front = ParetoFront.retain(costs, c -> c, 0d);
-        assertEquals(3, front.size());
-        assertTrue(front.contains(costs.get(0)));
-        assertTrue(front.contains(costs.get(1)));
-        assertTrue(front.contains(costs.get(3)));
+    private static final Function<VectorCost, VectorCost> IDENTITY = cost -> cost;
+
+    private static final Comparator<VectorCost> NO_TIES = (a, b) -> 0;
+
+    private static VectorCost v(double latency, double monetary) {
+        return new VectorCost(latency, monetary);
     }
 
     @Test
-    void bucketingYieldsPolynomialApproximateSet() {
-        List<VectorCost> costs = Arrays.asList(
-                new VectorCost(10, 100),
-                new VectorCost(11, 99),
-                new VectorCost(12, 98),
-                new VectorCost(100, 10)
-        );
-        List<VectorCost> approx = ParetoFront.retain(costs, c -> c, 0.2d);
-        assertTrue(approx.size() <= 3);
-        assertTrue(approx.stream().anyMatch(c -> c.getLatency() >= 90));
+    void exactFrontDropsDominatedItems() {
+        final List<VectorCost> items = Arrays.asList(v(5, 5), v(1, 10), v(10, 1), v(6, 6), v(3, 3), v(3, 4));
+        assertEquals(Arrays.asList(v(1, 10), v(3, 3), v(10, 1)), ParetoFront.retain(items, IDENTITY, 0, NO_TIES));
     }
 
     @Test
-    void emptyOrSingletonCollectionsAreUnchanged() {
-        assertTrue(ParetoFront.retain(java.util.Collections.<VectorCost>emptyList(), c -> c, 0d).isEmpty());
-        List<VectorCost> single = Arrays.asList(new VectorCost(1, 1));
-        assertEquals(1, ParetoFront.retain(single, c -> c, 0d).size());
+    void equalCostsKeepOneItemChosenByTheTieBreaker() {
+        final List<String> items = Arrays.asList("b", "a", "c");
+        final List<String> front = ParetoFront.retain(items, s -> v(1, 1), 0, Comparator.naturalOrder());
+        assertEquals(Collections.singletonList("a"), front);
     }
 
     @Test
-    void equivalentCostsKeepASingleRepresentative() {
-        VectorCost a = new VectorCost(5, 5);
-        VectorCost b = new VectorCost(5, 5);
-        List<VectorCost> front = ParetoFront.retain(Arrays.asList(a, b), c -> c, 0d);
-        assertEquals(1, front.size());
+    void infiniteCostsStillLeaveOneItem() {
+        final List<VectorCost> items = Arrays.asList(v(Double.NaN, Double.NaN), v(Double.NaN, Double.NaN));
+        assertEquals(1, ParetoFront.retain(items, IDENTITY, 0, NO_TIES).size());
     }
 
     @Test
-    void skipsNullsAndDropsWeaklyDominatedEquals() {
-        VectorCost keep = new VectorCost(2, 4);
-        VectorCost sameMoneySlower = new VectorCost(5, 4);
-        VectorCost sameLatencyDearer = new VectorCost(2, 9);
-        List<VectorCost> front = ParetoFront.retain(
-                Arrays.asList(null, keep, sameMoneySlower, sameLatencyDearer, null),
-                c -> c,
-                0d);
-        assertEquals(1, front.size());
-        assertEquals(keep, front.get(0));
+    void approximateFrontCoversEveryItemWithinOnePlusEpsilon() {
+        final Random random = new Random(42);
+        final double epsilon = 0.1;
+        for (int round = 0; round < 50; round++) {
+            final List<VectorCost> items = new ArrayList<>();
+            for (int i = 0; i < 500; i++) {
+                // Points around the curve latency * monetary = 1000, as on a typical trade-off front.
+                final double latency = 1 + random.nextDouble() * 999;
+                items.add(v(latency, 1000 / latency * (1 + random.nextDouble() * 0.05)));
+            }
+            final List<VectorCost> exact = ParetoFront.retain(items, IDENTITY, 0, NO_TIES);
+            final List<VectorCost> approx = ParetoFront.retain(items, IDENTITY, epsilon, NO_TIES);
+
+            assertTrue(approx.size() <= exact.size());
+            for (VectorCost item : items) {
+                assertTrue(approx.stream().anyMatch(kept -> kept.getLatency() <= (1 + epsilon) * item.getLatency()
+                                && kept.getMonetary() <= (1 + epsilon) * item.getMonetary()),
+                        () -> item + " is not covered");
+            }
+            // The extremes are exact.
+            assertEquals(exact.get(0), approx.get(0));
+            assertEquals(exact.get(exact.size() - 1), approx.get(approx.size() - 1));
+            // The result is still a front.
+            for (VectorCost a : approx) {
+                for (VectorCost b : approx) assertFalse(a.dominates(b));
+            }
+        }
     }
 
     @Test
-    void tinyEpsilonMatchesExactFront() {
-        List<VectorCost> costs = Arrays.asList(
-                new VectorCost(1, 10),
-                new VectorCost(2, 8),
-                new VectorCost(4, 1)
-        );
-        assertEquals(
-                ParetoFront.retain(costs, c -> c, 0d),
-                ParetoFront.retain(costs, c -> c, 1e-18d)
-        );
-    }
-
-    @Test
-    void zeroCostAndInfiniteCostDoNotCrash() {
-        List<VectorCost> costs = Arrays.asList(
-                new VectorCost(0, 0),
-                new VectorCost(0, 12),
-                new VectorCost(Double.POSITIVE_INFINITY, Double.NaN),
-                new VectorCost(3, 3)
-        );
-        List<VectorCost> front = ParetoFront.retain(costs, c -> c, 0.1d);
-        assertEquals(1, front.size());
-        assertEquals(0d, front.get(0).getLatency());
-        assertEquals(0d, front.get(0).getMonetary());
+    void approximationShrinksLargeFronts() {
+        final List<VectorCost> items = new ArrayList<>();
+        for (int i = 1; i <= 1000; i++) items.add(v(i, 1000.0 / i));
+        assertEquals(1000, ParetoFront.retain(items, IDENTITY, 0, NO_TIES).size());
+        // A front can cross at most ~2 grid cells per factor (1 + ε) of latency range: 2 * log_1.1(1000) + 2 ≈ 147.
+        final double bound = 2 * Math.log(1000) / Math.log1p(0.1) + 2;
+        assertTrue(ParetoFront.retain(items, IDENTITY, 0.1, NO_TIES).size() <= bound);
     }
 }

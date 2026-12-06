@@ -31,8 +31,11 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Objects;
+import java.util.stream.Collectors;
 
 /**
  * Describes the implementation of one {@link OutputSlot} to its occupied {@link InputSlot}s.
@@ -179,21 +182,21 @@ public class Junction {
     }
 
     /**
-     * Provides the {@link OptimizationContext.OperatorContext}s of all conversion operators of this instance for a
-     * given {@link OptimizationContext}, so that callers can aggregate per-operator estimates themselves.
+     * Provides the {@link OptimizationContext.OperatorContext}s of the conversion operators of this instance, so that
+     * callers can aggregate per-operator estimates themselves (e.g., the vector cost model).
      *
      * @param optimizationContext the {@link OptimizationContext}
      * @return the {@link OptimizationContext.OperatorContext}s (without {@code null}s)
      */
-    public java.util.List<OptimizationContext.OperatorContext> getConversionOperatorContexts(OptimizationContext optimizationContext) {
+    public List<OptimizationContext.OperatorContext> getConversionOperatorContexts(OptimizationContext optimizationContext) {
         final OptimizationContext localMatchingOptCtx = this.findMatchingOptimizationContext(optimizationContext);
         assert localMatchingOptCtx != null : "No matching OptimizationContext for in Junction.";
-        if (localMatchingOptCtx == null) return java.util.Collections.emptyList();
+        if (localMatchingOptCtx == null) return Collections.emptyList();
         return this.conversionTasks.stream()
                 .map(ExecutionTask::getOperator)
                 .map(localMatchingOptCtx::getOperatorContext)
-                .filter(java.util.Objects::nonNull)
-                .collect(java.util.stream.Collectors.toList());
+                .filter(Objects::nonNull)
+                .collect(Collectors.toList());
     }
 
     /**
