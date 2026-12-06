@@ -1076,6 +1076,14 @@
                         <inputExclude>**/target/**</inputExclude>
                         <inputExclude>target/**</inputExclude>
 
+                        <!-- Local Spark-on-Kubernetes build and run artifacts -->
+                        <inputExclude>spark-kubernetes-setup/.build/**</inputExclude>
+                        <inputExclude>spark-kubernetes-setup/.tools/**</inputExclude>
+                        <inputExclude>spark-kubernetes-setup/artifacts/**</inputExclude>
+                        <inputExclude>kubernetes-profiling-setup/.build/**</inputExclude>
+                        <inputExclude>kubernetes-profiling-setup/.tools/**</inputExclude>
+                        <inputExclude>kubernetes-profiling-setup/artifacts/**</inputExclude>
+
                         <!-- Eclipse related files -->
                         <inputExclude>**/.project</inputExclude>
                         <inputExclude>**/.settings/**</inputExclude>
