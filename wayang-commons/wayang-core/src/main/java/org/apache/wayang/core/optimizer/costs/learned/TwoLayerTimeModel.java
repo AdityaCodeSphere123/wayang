@@ -57,6 +57,8 @@ public final class TwoLayerTimeModel implements OperatorTimeModel {
     public static final String MACHINE_FACTOR_PROPERTY = "wayang.core.optimizer.learned-cost-model.machine-factor";
     private static final Logger logger = LogManager.getLogger(TwoLayerTimeModel.class);
     private static final int MAX_TRAINING_JAVA_CPUS = 2;
+    /** Numeric feature for the cost of the operator's function: log2(1 + ns per row), see {@link UdfCostProbe}. */
+    static final String UDF_FEATURE = "log_udf_ns";
     private static final double SPLIT_BYTES = 32d * 1024 * 1024;
 
     private final TwoLayerNetwork net;
@@ -153,6 +155,12 @@ public final class TwoLayerTimeModel implements OperatorTimeModel {
         cat.put("operator", kind);
         cat.put("source", "text");
         cat.put("gc", this.gc);
+        if (this.net.hasNumeric(UDF_FEATURE)) {
+            // How expensive the operator's function is, measured on a sample of its real input as in the profiler;
+            // 0 for operators without a per-row function (as in training) or if the input cannot be sampled.
+            final boolean hasUdf = kind.equals("map") || kind.equals("filter") || kind.equals("flatmap");
+            num.put(UDF_FEATURE, hasUdf ? UdfCostProbe.feature(UdfSampler.nsPerRow(op)) : 0d);
+        }
         return true;
     }
 
