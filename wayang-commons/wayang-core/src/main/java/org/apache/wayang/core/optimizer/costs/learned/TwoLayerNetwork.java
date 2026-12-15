@@ -150,6 +150,11 @@ public final class TwoLayerNetwork {
         return this.pre2.knows(categorical, value);
     }
 
+    /** Whether the model was trained with this numeric feature. */
+    public boolean hasNumeric(String numeric) {
+        return this.pre2.numeric.contains(numeric);
+    }
+
     /** Training mean of a numeric feature (layer-2 scaler). */
     public double trainingMean(String numeric) {
         return this.pre2.mean[this.pre2.numeric.indexOf(numeric)];
