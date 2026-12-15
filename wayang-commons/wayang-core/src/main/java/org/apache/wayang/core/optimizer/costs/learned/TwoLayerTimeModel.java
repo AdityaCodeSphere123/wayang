@@ -159,7 +159,7 @@ public final class TwoLayerTimeModel implements OperatorTimeModel {
             // How expensive the operator's function is, measured on a sample of its real input as in the profiler;
             // 0 for operators without a per-row function (as in training) or if the input cannot be sampled.
             final boolean hasUdf = kind.equals("map") || kind.equals("filter") || kind.equals("flatmap");
-            num.put(UDF_FEATURE, hasUdf ? UdfCostProbe.feature(UdfSampler.nsPerRow(op)) : 0d);
+            num.put(UDF_FEATURE, hasUdf ? UdfCostProbe.feature(UdfSampler.nsPerRow(op, configuration)) : 0d);
         }
         return true;
     }

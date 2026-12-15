@@ -20,6 +20,7 @@ package org.apache.wayang.core.optimizer.costs.learned;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.apache.wayang.core.api.Configuration;
 import org.apache.wayang.core.function.FlatMapDescriptor;
 import org.apache.wayang.core.function.PredicateDescriptor;
 import org.apache.wayang.core.function.TransformationDescriptor;
@@ -62,24 +63,163 @@ final class UdfSampler {
     private UdfSampler() {
     }
 
-    /** ns per row of the operator's function, or NaN if it has none or its input cannot be sampled. */
-    static double nsPerRow(Operator op) {
+    /** Configuration key: how the UDF cost is obtained. */
+    static final String MODE_PROPERTY = "wayang.core.optimizer.learned-cost-model.udf-cost";
+    /** Configuration key: file that keeps profiled UDF costs across runs (optional). */
+    static final String CACHE_PROPERTY = "wayang.core.optimizer.learned-cost-model.udf-cache";
+
+    /**
+     * ns per row of the operator's function, or NaN if it has none or it cannot be estimated.
+     *
+     * <p>Mode ({@value #MODE_PROPERTY}): {@code probe} always profiles (the original behaviour); {@code static}
+     * (default) first reads the function's bytecode ({@link UdfStaticAnalysis}): trivial functions are estimated from
+     * the code, others are profiled once and the result is kept in {@value #CACHE_PROPERTY} if set (for the same code
+     * and, if the cost depends on the data, the same input); {@code compare} is {@code static} but also profiles every
+     * function, to check the static estimates.</p>
+     */
+    static double nsPerRow(Operator op, Configuration configuration) {
         final Object descriptor = descriptor(op);
         if (descriptor == null) return Double.NaN;
-        final Double cached = CACHE.get(descriptor);
-        if (cached != null) return cached;
-        double ns = Double.NaN;
-        try {
-            final Function<Object, Object> udf = asFunction(descriptor);
-            final List<Object> sample = sampleInput(op, 0);
-            if (udf != null && sample != null && !sample.isEmpty()) ns = UdfCostProbe.nsPerCall(udf, sample);
-            logger.info("UDF cost of {}: {} ns/row (sample of {} rows)", op, String.format("%.1f", ns),
-                    sample == null ? 0 : sample.size());
-        } catch (RuntimeException e) {
-            logger.info("UDF cost of {} not measured: {}", op, e.toString());
+        final Double known = CACHE.get(descriptor);
+        if (known != null) return known;
+        final String mode = configuration.getStringProperty(MODE_PROPERTY, "static");
+        final boolean compare = mode.equals("compare");
+
+        final long t0 = System.nanoTime();
+        final UdfStaticAnalysis.Result analysis = mode.equals("probe") ? null : UdfStaticAnalysis.analyze(rawFunction(descriptor));
+        final long t1 = System.nanoTime();
+        final boolean trivial = analysis != null && analysis.kind == UdfStaticAnalysis.Kind.TRIVIAL;
+        final String key = analysis == null || trivial ? null : cacheKey(analysis, op);
+        final String cacheFile = configuration.getOptionalStringProperty(CACHE_PROPERTY).orElse(null);
+        final Double stored = key == null || cacheFile == null ? null : DiskCache.get(cacheFile, key);
+
+        double probed = Double.NaN;
+        int sampleRows = 0;
+        if (compare || analysis == null || (!trivial && stored == null)) {
+            try {
+                final Function<Object, Object> udf = asFunction(descriptor);
+                final List<Object> sample = sampleInput(op, 0);
+                sampleRows = sample == null ? 0 : sample.size();
+                if (udf != null && sampleRows > 0) probed = UdfCostProbe.nsPerCall(udf, sample);
+            } catch (RuntimeException e) {
+                logger.info("UDF cost of {} not measured: {}", op, e.toString());
+            }
         }
+        final long t2 = System.nanoTime();
+
+        final double ns;
+        final String via;
+        if (trivial) {
+            ns = analysis.staticNsPerRow();
+            via = "static";
+        } else if (stored != null) {
+            ns = stored;
+            via = "cache";
+        } else {
+            ns = probed;
+            via = "probe";
+            if (key != null && cacheFile != null && !Double.isNaN(probed)) DiskCache.put(cacheFile, key, probed, op.getName());
+        }
+        logger.info("UDF cost of {}: {} ns/row via {} | kind {} | {} | probe {} ns/row on {} rows | analysis {} ms, probe {} ms",
+                op, fmt(ns), via, analysis == null ? "-" : analysis.kind, analysis == null ? "-" : analysis.summary(),
+                fmt(probed), sampleRows, fmt((t1 - t0) / 1e6), fmt((t2 - t1) / 1e6));
         CACHE.put(descriptor, ns);
         return ns;
+    }
+
+    private static String fmt(double x) {
+        return String.format("%.1f", x);
+    }
+
+    /** The user's function itself (not the probe's wrapper), for the static analysis. */
+    @SuppressWarnings("rawtypes")
+    private static Object rawFunction(Object descriptor) {
+        if (descriptor instanceof TransformationDescriptor) return ((TransformationDescriptor) descriptor).getJavaImplementation();
+        if (descriptor instanceof FlatMapDescriptor) return ((FlatMapDescriptor) descriptor).getJavaImplementation();
+        if (descriptor instanceof PredicateDescriptor) return ((PredicateDescriptor) descriptor).getJavaImplementation();
+        return null;
+    }
+
+    /**
+     * Key under which a profiled cost may be reused across runs, or null if it may not: the code for a function
+     * whose cost does not depend on the data; code plus input (file, its size and date, upstream functions) for one
+     * whose cost does; never for code that could not be read completely.
+     */
+    private static String cacheKey(UdfStaticAnalysis.Result analysis, Operator op) {
+        switch (analysis.kind) {
+            case FIXED:
+                return "v1|code=" + analysis.hash;
+            case DATA_DEPENDENT:
+                final String input = inputKey(op, 0);
+                return input == null ? null : "v1|code=" + analysis.hash + "|input=" + input;
+            default:
+                return null;
+        }
+    }
+
+    /** Fingerprint of what flows into input 0 of {@code op}: the source file and the functions on the way. */
+    private static String inputKey(Operator op, int depth) {
+        if (depth > MAX_DEPTH || op.getNumInputs() != 1) return null;
+        final OutputSlot<?> producer = op.getEffectiveOccupant(0);
+        if (producer == null) return null;
+        final Operator owner = elementaryOwner(producer);
+        if (owner == null) return null;
+        final String url = inputUrl(owner);
+        if (url != null) {
+            try {
+                final FileSystem fs = FileSystems.getFileSystem(url).orElse(null);
+                if (fs == null) return null;
+                long modified = 0;
+                if (url.startsWith("file:")) modified = new java.io.File(java.net.URI.create(url)).lastModified();
+                return url + "@" + fs.getFileSize(url) + "@" + modified;
+            } catch (Exception e) {
+                return null;
+            }
+        }
+        final Object descriptor = descriptor(owner);
+        if (descriptor == null) return null;
+        final UdfStaticAnalysis.Result upstream = UdfStaticAnalysis.analyze(rawFunction(descriptor));
+        if (upstream.kind == UdfStaticAnalysis.Kind.UNKNOWN) return null;
+        final String before = inputKey(owner, depth + 1);
+        return before == null ? null : before + ">" + upstream.hash;
+    }
+
+    /** Profiled UDF costs kept in a tab-separated file: key, ns per row, operator name. */
+    static final class DiskCache {
+        private static final Map<String, Map<String, Double>> FILES = new java.util.HashMap<>();
+
+        static synchronized Double get(String file, String key) {
+            return load(file).get(key);
+        }
+
+        static synchronized void put(String file, String key, double ns, String name) {
+            load(file).put(key, ns);
+            try {
+                java.nio.file.Files.write(java.nio.file.Paths.get(file),
+                        (key + "\t" + ns + "\t" + name + "\n").getBytes(StandardCharsets.UTF_8),
+                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            } catch (java.io.IOException e) {
+                logger.warn("Cannot write UDF cost cache {}: {}", file, e.toString());
+            }
+        }
+
+        private static Map<String, Double> load(String file) {
+            return FILES.computeIfAbsent(file, f -> {
+                final Map<String, Double> m = new java.util.HashMap<>();
+                final java.nio.file.Path p = java.nio.file.Paths.get(f);
+                if (java.nio.file.Files.exists(p)) {
+                    try {
+                        for (String line : java.nio.file.Files.readAllLines(p, StandardCharsets.UTF_8)) {
+                            final String[] parts = line.split("\t");
+                            if (parts.length >= 2) m.put(parts[0], Double.parseDouble(parts[1]));
+                        }
+                    } catch (java.io.IOException | RuntimeException e) {
+                        logger.warn("Cannot read UDF cost cache {}: {}", f, e.toString());
+                    }
+                }
+                return m;
+            });
+        }
     }
 
     /** The function descriptor of a map / flatmap (getFunctionDescriptor) or filter (getPredicateDescriptor). */
@@ -122,21 +262,8 @@ final class UdfSampler {
     /** Sample of what {@code slot} emits: read from a text file source or replayed through maps/filters/flatmaps. */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static List<Object> sampleOutput(OutputSlot<?> slot, int depth) {
-        // Step into operator alternatives and subplans down to an elementary operator (any alternative will do:
-        // all of them carry the same function or file).
-        Operator owner = slot.getOwner();
-        for (int guard = 0; guard < MAX_DEPTH; guard++) {
-            if (owner instanceof OperatorAlternative) {
-                final OperatorAlternative.Alternative alt = ((OperatorAlternative) owner).getAlternatives().get(0);
-                slot = alt.traceOutput(slot);
-            } else if (owner instanceof Subplan) {
-                slot = ((Subplan) owner).traceOutput(slot);
-            } else {
-                break;
-            }
-            if (slot == null) return null;
-            owner = slot.getOwner();
-        }
+        final Operator owner = elementaryOwner(slot);
+        if (owner == null) return null;
         final String url = inputUrl(owner);
         if (url != null) return readLines(url);
 
@@ -161,6 +288,28 @@ final class UdfSampler {
             }
         }
         return out;
+    }
+
+    /**
+     * Steps into operator alternatives and subplans down to the elementary operator that produces {@code slot}
+     * (any alternative will do: all of them carry the same function or file).
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Operator elementaryOwner(OutputSlot<?> slot) {
+        Operator owner = slot.getOwner();
+        for (int guard = 0; guard < MAX_DEPTH; guard++) {
+            if (owner instanceof OperatorAlternative) {
+                final OperatorAlternative.Alternative alt = ((OperatorAlternative) owner).getAlternatives().get(0);
+                slot = alt.traceOutput((OutputSlot) slot);
+            } else if (owner instanceof Subplan) {
+                slot = ((Subplan) owner).traceOutput((OutputSlot) slot);
+            } else {
+                return owner;
+            }
+            if (slot == null) return null;
+            owner = slot.getOwner();
+        }
+        return owner;
     }
 
     private static String inputUrl(Operator op) {
