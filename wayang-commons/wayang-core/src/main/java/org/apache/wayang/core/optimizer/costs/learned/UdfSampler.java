@@ -72,10 +72,11 @@ final class UdfSampler {
      * ns per row of the operator's function, or NaN if it has none or it cannot be estimated.
      *
      * <p>Mode ({@value #MODE_PROPERTY}): {@code probe} always profiles (the original behaviour); {@code static}
-     * (default) first reads the function's bytecode ({@link UdfStaticAnalysis}): trivial functions are estimated from
-     * the code, others are profiled once and the result is kept in {@value #CACHE_PROPERTY} if set (for the same code
-     * and, if the cost depends on the data, the same input); {@code compare} is {@code static} but also profiles every
-     * function, to check the static estimates.</p>
+     * (default) first reads the function's bytecode ({@link UdfStaticAnalysis}) to decide when a profiled cost can be
+     * reused: trivial and fixed functions are profiled once per code, data-dependent ones once per code and input, and
+     * the result is kept in {@value #CACHE_PROPERTY} if set. Every value is a profiled one, as in the training data;
+     * the formula estimate of a trivial function is used only if its input cannot be sampled. {@code compare} is
+     * {@code static} but profiles every function, also when a cached value exists.</p>
      */
     static double nsPerRow(Operator op, Configuration configuration) {
         final Object descriptor = descriptor(op);
@@ -89,13 +90,13 @@ final class UdfSampler {
         final UdfStaticAnalysis.Result analysis = mode.equals("probe") ? null : UdfStaticAnalysis.analyze(rawFunction(descriptor));
         final long t1 = System.nanoTime();
         final boolean trivial = analysis != null && analysis.kind == UdfStaticAnalysis.Kind.TRIVIAL;
-        final String key = analysis == null || trivial ? null : cacheKey(analysis, op);
+        final String key = analysis == null ? null : cacheKey(analysis, op);
         final String cacheFile = configuration.getOptionalStringProperty(CACHE_PROPERTY).orElse(null);
         final Double stored = key == null || cacheFile == null ? null : DiskCache.get(cacheFile, key);
 
         double probed = Double.NaN;
         int sampleRows = 0;
-        if (compare || analysis == null || (!trivial && stored == null)) {
+        if (compare || analysis == null || stored == null) {
             try {
                 final Function<Object, Object> udf = asFunction(descriptor);
                 final List<Object> sample = sampleInput(op, 0);
@@ -109,16 +110,24 @@ final class UdfSampler {
 
         final double ns;
         final String via;
-        if (trivial) {
-            ns = analysis.staticNsPerRow();
-            via = "static";
+        // The training data holds profiled values for every kind, so a profiled (or cached) value comes first; the
+        // static formula of a trivial function is only a fallback when its input cannot be sampled.
+        if (stored != null && !compare) {
+            ns = stored;
+            via = "cache";
+        } else if (!Double.isNaN(probed)) {
+            ns = probed;
+            via = "probe";
+            if (key != null && cacheFile != null) DiskCache.put(cacheFile, key, probed, op.getName());
         } else if (stored != null) {
             ns = stored;
             via = "cache";
+        } else if (trivial) {
+            ns = analysis.staticNsPerRow();
+            via = "static (no sample)";
         } else {
-            ns = probed;
-            via = "probe";
-            if (key != null && cacheFile != null && !Double.isNaN(probed)) DiskCache.put(cacheFile, key, probed, op.getName());
+            ns = Double.NaN;
+            via = "none";
         }
         logger.info("UDF cost of {}: {} ns/row via {} | kind {} | {} | probe {} ns/row on {} rows | analysis {} ms, probe {} ms",
                 op, fmt(ns), via, analysis == null ? "-" : analysis.kind, analysis == null ? "-" : analysis.summary(),
@@ -147,6 +156,7 @@ final class UdfSampler {
      */
     private static String cacheKey(UdfStaticAnalysis.Result analysis, Operator op) {
         switch (analysis.kind) {
+            case TRIVIAL:
             case FIXED:
                 return "v1|code=" + analysis.hash;
             case DATA_DEPENDENT:
